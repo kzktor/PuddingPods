@@ -55,6 +55,8 @@ object RfcommController {
     // Status
     private var mShowedConnectedToast = false
     private var isConnected = false
+    /** Ported from HuaweiPods: at most one bottom "case opened" card per connection session. */
+    private var bottomPopupShownForSession = false
     private var lastTempBatt = 0
     lateinit var currentBatteryParams: BatteryParams
     private var currentAnc: Int = 1
@@ -637,6 +639,9 @@ object RfcommController {
                     putExtra("device_name", mDevice.name ?: cachedDeviceName)
                 }
                 mShowedConnectedToast = true
+                // Ported from HuaweiPods: a fresh GAIA session is what "opened the case and the
+                // earbuds came back" looks like, so surface the bottom card once per session.
+                maybeShowBottomPopup()
             } catch (e: IOException) {
                 Log.e(TAG, "RFCOMM connect failed", e)
                 changeUIConnectionState("error")
@@ -648,6 +653,36 @@ object RfcommController {
     // No periodic RFCOMM polling. ANC changes are consumed from the earbud's GAIA
     // notifications/echoes. Fresh status is queried only on connect, when a UI/system page
     // explicitly opens/refreshes, or when a real ANC change triggers a battery refresh.
+
+    /**
+     * Ported from HuaweiPods' BottomPopupActivity route.
+     *
+     * The card is started from the com.android.bluetooth process (system uid), so the background
+     * activity-start restriction and the overlay permission do not apply here. The launch is
+     * fire-and-forget: a failure must never affect the GAIA session.
+     */
+    private fun maybeShowBottomPopup() {
+        if (!ConfigManager.bottomPopupEnabled()) return
+        if (bottomPopupShownForSession) return
+        val ctx = mContext ?: return
+        if (!::mDevice.isInitialized) return
+        bottomPopupShownForSession = true
+        runCatching {
+            ctx.startActivity(Intent().apply {
+                // Module code runs inside the Bluetooth process; context.packageName is
+                // com.android.bluetooth, so the module package must be named explicitly.
+                setClassName(BuildConfig.APPLICATION_ID, "moe.chenxy.oppopods.BottomPopupActivity")
+                putExtra(BluetoothDevice.EXTRA_DEVICE, mDevice)
+                putExtra("bluetoothaddress", mDevice.address)
+                putExtra("device_name", mDevice.name ?: cachedDeviceName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }.onSuccess {
+            Log.i(TAG, "PUDDING bottom popup requested device=${mDevice.address}")
+        }.onFailure {
+            Log.e(TAG, "PUDDING bottom popup launch failed safely device=${mDevice.address}", it)
+        }
+    }
 
     private fun scheduleReconnect(reason: String, immediate: Boolean = false) {
         if (!isConnected || !::mDevice.isInitialized || mContext == null) return
@@ -840,6 +875,7 @@ object RfcommController {
         }
 
         mShowedConnectedToast = false
+        bottomPopupShownForSession = false
         currentWearStatus = WearStatus()
         currentAnc = 1
         currentSmartAncLevel = -1

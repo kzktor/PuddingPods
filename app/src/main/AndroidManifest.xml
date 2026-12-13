@@ -52,6 +52,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- "Case opened / just reconnected" bottom card, launched from com.android.bluetooth. -->
+        <activity android:name=".BottomPopupActivity"
+            android:theme="@style/Theme.OppoPods.Popup"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:exported="true" />
         <provider
             android:name=".config.PodImageProvider"
             android:authorities="rongyi.puddingpods.podimages"

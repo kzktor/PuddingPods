@@ -143,6 +143,7 @@ fun MainUI(
     val appConfig = remember { ConfigManager.refreshFromPrefs(prefs) }
     val notificationClickAction = remember { mutableStateOf(appConfig.notificationClickAction) }
     val moreClickAction = remember { mutableStateOf(appConfig.moreClickAction) }
+    val bottomPopupEnabled = remember { mutableStateOf(appConfig.bottomPopupEnabled) }
     val desktopIconHidden = remember { mutableStateOf(isLauncherIconHidden(context)) }
     val logLevel = remember { mutableStateOf(appConfig.logLevel) }
     val fakeDeviceId = remember { mutableStateOf(appConfig.fakeDeviceId) }
@@ -693,6 +694,12 @@ fun MainUI(
                 onMoreClickActionChange = {
                     moreClickAction.value = it
                     ConfigManager.updateMoreClickAction(prefs, xposedService, it)
+                },
+                bottomPopupEnabled = bottomPopupEnabled,
+                onBottomPopupEnabledChange = {
+                    bottomPopupEnabled.value = it
+                    ConfigManager.updateBottomPopupEnabled(prefs, xposedService, it)
+                    broadcastConfigChanged(context, "com.android.bluetooth")
                 },
                 onOpenRfcommDebug = { backStack.add(Screen.RfcommDebug) },
                 fakeDeviceId = fakeDeviceId,

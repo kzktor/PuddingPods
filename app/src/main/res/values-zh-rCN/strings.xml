@@ -3,6 +3,9 @@
     <string name="app_name">PuddingPods</string>
     <string name="app_subtitle">水月雨布丁适配 HyperOS</string>
     <string name="pod_info">耳机信息</string>
+    <string name="bottom_popup">开盖底部弹窗</string>
+    <string name="bottom_popup_summary">打开充电仓、耳机重连后，从屏幕底部滑出电量卡片</string>
+    <string name="bottom_popup_connected">已连接</string>
     <string name="about">关于 PuddingPods</string>
     <string name="settings">设置</string>
     <string name="module">模块</string>

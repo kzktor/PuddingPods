@@ -39,6 +39,8 @@ fun SettingsPage(
     onNotificationClickActionChange: (Int) -> Unit = {},
     moreClickAction: MutableState<Int> = mutableStateOf(ConfigManager.MORE_CLICK_MODULE),
     onMoreClickActionChange: (Int) -> Unit = {},
+    bottomPopupEnabled: MutableState<Boolean> = mutableStateOf(true),
+    onBottomPopupEnabledChange: (Boolean) -> Unit = {},
     fakeDeviceId: MutableState<String> = mutableStateOf(ConfigManager.DEFAULT_FAKE_DEVICE_ID),
     onFakeDeviceIdChange: (String) -> Unit = {},
     onOpenTheme: () -> Unit = {},
@@ -153,6 +155,17 @@ fun SettingsPage(
                         collapseOnSelection = false,
                     )
                 }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.padding(top = 12.dp)) {
+                SwitchPreference(
+                    title = stringResource(R.string.bottom_popup),
+                    summary = stringResource(R.string.bottom_popup_summary),
+                    checked = bottomPopupEnabled.value,
+                    onCheckedChange = { onBottomPopupEnabledChange(it) }
+                )
             }
         }
 
