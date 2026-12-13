@@ -40,6 +40,20 @@ object SettingsHeadsetHook : HookContext() {
     private val batteryViews = WeakHashMap<Any, BluetoothDevice>()
     private val headsetFragments = WeakHashMap<Any, Boolean>()
     private val redirectedNativeActivities = WeakHashMap<Activity, Boolean>()
+
+    /**
+     * Private ownership marker written by this module only.
+     *
+     * HyperOS' own `DEVICE_ID` / `MIUI_HEADSET_SUPPORT` extras are *shared* fields: any other
+     * headset module hooked into com.android.settings (HuaweiPods, for example) fills them with
+     * its own template id, and both modules default to the very same value `01010607`.
+     * Treating those extras as proof of ownership made PuddingPods claim a connected Huawei
+     * earbud and redirect the native headset page (and its "settings" entry) to PuddingPods.
+     * Ownership is therefore tracked per Activity instance in [ownedActivities]; this marker is
+     * only written for logging, it never claims a page on its own.
+     */
+    private const val EXTRA_MODULE_OWNED = "puddingpods_module_owned"
+    private val ownedActivities = WeakHashMap<Activity, Boolean>()
     private var context: Context? = null
     private var receiverRegistered = false
     private var deviceDetailsBridgeRegistered = false
@@ -124,10 +138,17 @@ object SettingsHeadsetHook : HookContext() {
                 val intent = callMethod(instance, "getIntent") as? Intent ?: return@hookBefore
                 val device = intent.parcelableDevice("android.bluetooth.device.extra.DEVICE")
                 Log.d(TAG, "Activity.onCreate before device=${device.describe()} support=${intent.getStringExtra("MIUI_HEADSET_SUPPORT")} comeFrom=${intent.getStringExtra("COME_FROM")} btAddress=${intent.getStringExtra("bluetoothaddress")} known=$knownOppoAddresses current=$currentAddress")
-                if (!isOppoPod(device)) return@hookBefore
+                if (!isOppoPod(device)) {
+                    // Another module owns this page; make sure no stale claim from an earlier
+                    // recreation of this Activity instance survives.
+                    (instance as? Activity)?.let { ownedActivities.remove(it) }
+                    return@hookBefore
+                }
+                (instance as? Activity)?.let { ownedActivities[it] = true }
                 intent.putExtra("MIUI_HEADSET_SUPPORT", fakeSupport())
                 intent.putExtra("COME_FROM", intent.getStringExtra("COME_FROM") ?: "MIUI_BLUETOOTH_SETTINGS")
                 intent.putExtra("DEVICE_ID", fakeDeviceId())
+                intent.putExtra(EXTRA_MODULE_OWNED, ownedMarker())
                 Log.d(TAG, "MiuiHeadsetActivity intent patched address=${device?.address} fakeDeviceId=${fakeDeviceId()}")
 
             }
@@ -159,10 +180,13 @@ object SettingsHeadsetHook : HookContext() {
                 val address = runCatching { device?.address }.getOrNull()
                     ?: activity.intent.getStringExtra("bluetoothaddress")
                     ?: currentAddress
+                // Never derive ownership from DEVICE_ID / MIUI_HEADSET_SUPPORT: a co-installed
+                // module for another vendor writes the same template id into the same extras.
+                // Only the real BluetoothDevice identity, a known PUDDING address, or an Activity
+                // instance this module confirmed itself may claim the page.
                 val looksLikePudding = isOppoPod(device)
                     || (!address.isNullOrBlank() && isOppoAddress(address))
-                    || activity.intent.getStringExtra("DEVICE_ID") == fakeDeviceId()
-                    || activity.intent.getStringExtra("MIUI_HEADSET_SUPPORT")?.startsWith(fakeDeviceId()) == true
+                    || ownedActivities[activity] == true
                 if (!looksLikePudding) return@hookAfter
                 redirectOfficialHeadsetPage(activity, device, address)
             }
@@ -412,7 +436,10 @@ object SettingsHeadsetHook : HookContext() {
             hookAfter(findMethodByParamCount("com.android.settings.bluetooth.MiuiHeadsetFragment", "onCreateView", 3)) {
                 registerStatusReceiver(runCatching { getObjectField(instance, "mActivity") as? Context }.getOrNull())
                 Log.d(TAG, "Fragment.onCreateView after ${fragmentDebug(instance)} isOppo=${isOppoFragment(instance)}")
-                if (!isOppoFragment(instance)) return@hookAfter
+                if (!isOppoFragment(instance)) {
+                    releaseForeignKeyedUi(instance)
+                    return@hookAfter
+                }
                 instance?.let { headsetFragments[it] = true }
                 requestBluetoothStatus("fragment-create")
                 injectFragmentStatus(instance)
@@ -423,7 +450,10 @@ object SettingsHeadsetHook : HookContext() {
         runCatching {
             hookAfter(findMethodByParamCount("com.android.settings.bluetooth.MiuiHeadsetFragment", "onServiceConnected", 0)) {
                 Log.d(TAG, "Fragment.onServiceConnected after ${fragmentDebug(instance)} isOppo=${isOppoFragment(instance)}")
-                if (!isOppoFragment(instance)) return@hookAfter
+                if (!isOppoFragment(instance)) {
+                    releaseForeignKeyedUi(instance)
+                    return@hookAfter
+                }
                 instance?.let { headsetFragments[it] = true }
                 requestBluetoothStatus("service-connected")
                 injectFragmentStatus(instance)
@@ -842,6 +872,50 @@ object SettingsHeadsetHook : HookContext() {
     }
 
     /**
+     * Self-healing for a page that an earlier (buggy) build already claimed: drop the injected
+     * "应用设置" preference that opens PuddingPods instead of the owner module, put back any
+     * framework ANC widget that was hidden, and leave the page to the vendor module that owns it.
+     */
+    private fun releaseForeignKeyedUi(fragment: Any?) {
+        if (fragment == null) return
+
+        runCatching {
+            puddingAncUi.remove(fragment)?.let { ui ->
+                (ui.controlRow.parent as? ViewGroup)?.removeView(ui.controlRow)
+                ui.hiddenFrameworkViews.forEach { runCatching { it.visibility = View.VISIBLE } }
+                Log.i(TAG, "restored framework ANC widgets on a non-PUDDING page")
+            }
+        }.onFailure { Log.w(TAG, "restore framework ANC widgets failed", it) }
+
+        runCatching {
+            val screen = callMethod(fragment, "getPreferenceScreen") ?: return@runCatching
+            if (removePreferenceWithKey(screen, APP_SETTINGS_KEY)) {
+                Log.i(TAG, "removed stale 应用设置 preference from a non-PUDDING page")
+            }
+        }.onFailure { Log.w(TAG, "prune stale 应用设置 preference failed", it) }
+    }
+
+    private fun removePreferenceWithKey(group: Any, key: String): Boolean {
+        val count = runCatching { callMethod(group, "getPreferenceCount") as? Int }.getOrNull() ?: return false
+        if (count <= 0) return false
+        val children = mutableListOf<Any>()
+        val matches = mutableListOf<Any>()
+        for (i in 0 until count) {
+            val pref = runCatching { callMethod(group, "getPreference", i) }.getOrNull() ?: continue
+            children += pref
+            if (runCatching { callMethod(pref, "getKey")?.toString() }.getOrNull() == key) matches += pref
+        }
+        var removed = false
+        matches.forEach { pref ->
+            if (runCatching { callMethod(group, "removePreference", pref) }.isSuccess) removed = true
+        }
+        children.filter { child -> matches.none { it === child } }.forEach { child ->
+            if (removePreferenceWithKey(child, key)) removed = true
+        }
+        return removed
+    }
+
+    /**
      * Re-apply the PUDDING artwork a few times because HyperOS can asynchronously replace
      * the product drawable after the Activity/Fragment is initially created.
      */
@@ -911,12 +985,19 @@ object SettingsHeadsetHook : HookContext() {
         }
     }
 
+    /**
+     * `mDeviceId` / `mSupport` are filled by whoever owns the page and both modules seed them
+     * with the same shared template id, so they can never identify the vendor. Only the real
+     * BluetoothDevice identity, a known PUDDING address, or an Activity instance this module
+     * confirmed itself may count as ownership.
+     */
     private fun isOppoFragment(fragment: Any?): Boolean {
         val device = runCatching { getObjectField(fragment, "mDevice") as? BluetoothDevice }.getOrNull()
-        val deviceId = runCatching { getObjectField(fragment, "mDeviceId") as? String }.getOrNull()
-        val support = runCatching { getObjectField(fragment, "mSupport") as? String }.getOrNull()
-        val fakeDeviceId = fakeDeviceId()
-        return isOppoPod(device) || deviceId == fakeDeviceId || support?.startsWith(fakeDeviceId) == true
+        if (isOppoPod(device)) return true
+        val address = runCatching { device?.address }.getOrNull()
+        if (!address.isNullOrBlank() && isOppoAddress(address)) return true
+        val activity = runCatching { callMethod(fragment, "getActivity") as? Activity }.getOrNull()
+        return activity != null && ownedActivities[activity] == true
     }
 
     private fun isOppoPod(device: BluetoothDevice?): Boolean {
@@ -963,6 +1044,9 @@ object SettingsHeadsetHook : HookContext() {
         val ancPendingStatus = runCatching { getObjectField(fragment, "mAncPendingStatus") }.getOrNull()
         return "fragment(device=${device.describe()},deviceId=$deviceId,support=$support,service=$service,hfp=$hfp,cached=$cached,supportAnc=$supportAnc,ancCached=$ancCached,pendingAnc=$pendingAnc,ancPending=$ancPendingStatus)"
     }
+
+    /** Value written to [EXTRA_MODULE_OWNED]; the package-qualified prefix cannot collide. */
+    private fun ownedMarker(): String = "puddingpods:${fakeDeviceId()}"
 
     private fun isOppoAddress(address: String): Boolean {
         val normalized = address.uppercase()
